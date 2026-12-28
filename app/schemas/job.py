@@ -4,6 +4,15 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+JobStatus = Literal[
+    "QUEUED",
+    "RUNNING",
+    "SUCCEEDED",
+    "FAILED",
+    "RETRYING",
+    "CANCELLED",
+]
+
 
 class JobCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -18,10 +27,17 @@ class JobCreate(BaseModel):
 
 
 class JobResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: UUID
     job_type: str
     payload: dict[str, Any]
     priority: int
-    status: Literal["QUEUED"]
+    status: JobStatus
     created_at: datetime
-    
+
+
+class JobStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: JobStatus
