@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: distributed-job-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: job_engine
+      POSTGRES_USER: job_engine_user
+      POSTGRES_PASSWORD: dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U job_engine_user -d job_engine"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
