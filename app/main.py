@@ -1,8 +1,11 @@
 from fastapi import FastAPI
 
+from app.api.routes.jobs import router as jobs_router
 from app.core.config import APP_NAME
 
 app = FastAPI(title=APP_NAME)
+
+app.include_router(jobs_router)
 
 
 @app.get("/")
@@ -11,6 +14,8 @@ async def root() -> dict[str, str]:
         "message": "Distributed Job Execution Engine is running",
         "status": "healthy",
     }
+
+
 @app.get("/health")
 async def health_check() -> dict[str, str]:
     return {"status": "healthy"}
