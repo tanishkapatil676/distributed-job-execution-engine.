@@ -78,9 +78,8 @@ def test_dispatch_does_not_mark_event_on_redis_failure(
     event_id = create_outbox_event(session_factory)
     fake_redis = FakeRedis(should_fail=True)
 
-    with session_factory() as db:
-        with pytest.raises(RuntimeError, match="Simulated Redis"):
-            dispatch_outbox_batch(db, fake_redis)
+    with session_factory() as db, pytest.raises(RuntimeError, match="Simulated Redis"):
+        dispatch_outbox_batch(db, fake_redis)
 
     with session_factory() as db:
         event = db.scalar(

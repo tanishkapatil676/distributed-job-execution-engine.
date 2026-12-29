@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from typing import Any, cast
 
 import redis
 from sqlalchemy import select
@@ -33,7 +34,7 @@ def dispatch_outbox_batch(
             if event is None:
                 break
 
-            fields = {
+            fields: dict[str | bytes | int | float, str | bytes | int | float] = {
                 "outbox_event_id": str(event.id),
                 "aggregate_type": event.aggregate_type,
                 "aggregate_id": str(event.aggregate_id),
@@ -43,7 +44,7 @@ def dispatch_outbox_batch(
             }
 
             # Publish while holding the PostgreSQL row lock.
-            redis_client.xadd(JOB_EVENTS_STREAM, fields)
+            redis_client.xadd(JOB_EVENTS_STREAM, cast(Any, fields))
 
             event.publish_attempts += 1
             event.published_at = datetime.now(UTC)
