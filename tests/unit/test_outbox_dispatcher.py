@@ -88,7 +88,7 @@ def test_dispatch_does_not_mark_event_on_redis_failure(
 
         assert event is not None
         assert event.published_at is None
-        assert event.publish_attempts == 0
+        assert event.publish_attempts == 1
 
 
 def test_dispatch_skips_already_published_events(
@@ -106,3 +106,35 @@ def test_dispatch_skips_already_published_events(
     assert first_count == 1
     assert second_count == 0
     assert len(fake_redis.messages) == 1
+
+
+def test_dispatch_retries_failed_event_successfully(session_factory) -> None:
+    event_id = create_outbox_event(session_factory)
+    fake_redis = FakeRedis(should_fail=True)
+
+    with session_factory() as db, pytest.raises(RuntimeError):
+        dispatch_outbox_batch(db, fake_redis)
+
+    with session_factory() as db:
+        event = db.scalar(
+            select(OutboxEvent).where(OutboxEvent.id == event_id)
+        )
+        assert event is not None
+        assert event.published_at is None
+        assert event.publish_attempts == 1
+
+    fake_redis.should_fail = False
+
+    with session_factory() as db:
+        count = dispatch_outbox_batch(db, fake_redis)
+
+    assert count == 1
+    assert len(fake_redis.messages) == 1
+
+    with session_factory() as db:
+        event = db.scalar(
+            select(OutboxEvent).where(OutboxEvent.id == event_id)
+        )
+        assert event is not None
+        assert event.published_at is not None
+        assert event.publish_attempts == 2

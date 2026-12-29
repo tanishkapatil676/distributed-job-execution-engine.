@@ -133,3 +133,43 @@ def process_job_events(
                 scheduled_count += 1
 
     return scheduled_count
+
+
+def recover_pending_job_events(
+    db: Session,
+    redis_client: redis.Redis,
+    consumer_name: str,
+    min_idle_time_ms: int = 60000,
+    batch_size: int = 10,
+) -> int:
+    if min_idle_time_ms < 0:
+        raise ValueError("min_idle_time_ms cannot be negative.")
+
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1.")
+
+    ensure_scheduler_group(redis_client)
+
+    result = cast(Any, redis_client).xautoclaim(
+        JOB_EVENTS_STREAM,
+        SCHEDULER_GROUP,
+        consumer_name,
+        min_idle_time_ms,
+        "0-0",
+        count=batch_size,
+    )
+
+    _, entries, _ = result
+
+    recovered_count = 0
+
+    for message_id, fields in entries:
+        if schedule_job_event(
+            db,
+            redis_client,
+            message_id,
+            fields,
+        ):
+            recovered_count += 1
+
+    return recovered_count

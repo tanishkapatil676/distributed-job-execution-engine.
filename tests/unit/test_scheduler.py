@@ -1,6 +1,8 @@
 import json
 from uuid import uuid4
 
+import pytest
+
 from app.models.job import Job
 from app.queue.scheduler import (
     READY_JOB_DATA,
@@ -146,3 +148,102 @@ def test_non_creation_event_is_acknowledged(session_factory) -> None:
     assert result is False
     assert fake_redis.scheduled == []
     assert fake_redis.acknowledged == ["1003-0"]
+
+
+class RecoveryFakeRedis(FakeRedis):
+    def xgroup_create(self, *args, **kwargs):
+        return True
+
+    def __init__(self, entries):
+        super().__init__()
+        self.entries = entries
+        self.claim_calls = []
+
+    def xautoclaim(
+        self,
+        stream,
+        group,
+        consumer,
+        min_idle_time,
+        start,
+        count,
+    ):
+        self.claim_calls.append(
+            (stream, group, consumer, min_idle_time, start, count)
+        )
+        return "0-0", self.entries, []
+
+
+def test_recover_pending_job_events(session_factory) -> None:
+    from app.queue.scheduler import (
+        JOB_EVENTS_STREAM,
+        READY_QUEUE_PREFIX,
+        SCHEDULER_GROUP,
+        recover_pending_job_events,
+    )
+
+    job_id = uuid4()
+
+    with session_factory() as db:
+        db.add(
+            Job(
+                id=job_id,
+                job_type="EMAIL",
+                payload={"to": "recovery@example.com"},
+                priority=9,
+                status="QUEUED",
+                max_attempts=3,
+                attempt_count=0,
+            )
+        )
+        db.commit()
+
+    message_id = "2000-0"
+    fields = {
+        "event_type": "JOB_CREATED",
+        "payload": json.dumps({"job_id": str(job_id)}),
+    }
+
+    fake_redis = RecoveryFakeRedis([(message_id, fields)])
+
+    with session_factory() as db:
+        recovered = recover_pending_job_events(
+            db,
+            fake_redis,
+            "recovery-worker",
+            min_idle_time_ms=30000,
+            batch_size=5,
+        )
+
+    assert recovered == 1
+    assert fake_redis.acknowledged == [message_id]
+    assert len(fake_redis.scheduled) == 1
+
+    assert fake_redis.claim_calls == [
+        (
+            JOB_EVENTS_STREAM,
+            SCHEDULER_GROUP,
+            "recovery-worker",
+            30000,
+            "0-0",
+            5,
+        )
+    ]
+
+    assert fake_redis.scheduled[0][4] == f"{READY_QUEUE_PREFIX}9"
+
+
+def test_recovery_rejects_invalid_settings(session_factory) -> None:
+    from app.queue.scheduler import recover_pending_job_events
+
+    fake_redis = FakeRedis()
+
+    with session_factory() as db, pytest.raises(ValueError):
+        recover_pending_job_events(
+            db, fake_redis, "worker-1", min_idle_time_ms=-1
+        )
+
+    with session_factory() as db, pytest.raises(ValueError):
+        recover_pending_job_events(
+            db, fake_redis, "worker-1", batch_size=0
+        )
