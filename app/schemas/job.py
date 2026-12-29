@@ -65,3 +65,22 @@ class JobAttemptResponse(BaseModel):
     error_message: str | None
     started_at: datetime
     finished_at: datetime | None
+
+
+class JobListResponse(BaseModel):
+    items: list[JobResponse]
+    total: int
+    skip: int
+    limit: int
+
+
+class WorkerResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    hostname: str
+    status: str
+    worker_metadata: dict[str, Any]
+    registered_at: datetime
+    last_heartbeat_at: datetime | None

@@ -24,9 +24,12 @@ class Job(Base):
         CheckConstraint("max_attempts > 0", name="ck_jobs_max_attempts"),
         CheckConstraint("attempt_count >= 0", name="ck_jobs_attempt_count"),
         Index("ix_jobs_status_priority_created", "status", "priority", "created_at"),
+        Index("uq_jobs_idempotency_key", "idempotency_key", unique=True),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    idempotency_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     job_type: Mapped[str] = mapped_column(String(100), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=5)

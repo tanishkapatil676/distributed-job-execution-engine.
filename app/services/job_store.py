@@ -1,14 +1,18 @@
+import hashlib
+import json
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.job import Job
 from app.models.job_attempt import JobAttempt
 from app.models.job_event import JobEvent
 from app.models.outbox_event import OutboxEvent
+from app.models.worker import Worker
 from app.schemas.job import JobCreate, JobResponse, JobStatus
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
@@ -57,12 +61,39 @@ def _record_event(
     )
 
 
-def create_job(db: Session, request: JobCreate) -> JobResponse:
+def create_job(
+    db: Session,
+    request: JobCreate,
+    idempotency_key: str | None = None,
+) -> JobResponse:
+    request_data = request.model_dump(mode="json")
+    request_hash = hashlib.sha256(
+        json.dumps(
+            request_data,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+    if idempotency_key is not None:
+        existing = db.scalar(
+            select(Job).where(Job.idempotency_key == idempotency_key)
+        )
+
+        if existing is not None:
+            if existing.request_hash != request_hash:
+                raise ValueError(
+                    "Idempotency key was already used with a different request."
+                )
+            return JobResponse.model_validate(existing)
+
     job = Job(
         job_type=request.job_type,
         payload=request.payload,
         priority=request.priority,
         status="QUEUED",
+        idempotency_key=idempotency_key,
+        request_hash=request_hash if idempotency_key is not None else None,
     )
 
     try:
@@ -81,6 +112,24 @@ def create_job(db: Session, request: JobCreate) -> JobResponse:
         db.commit()
         db.refresh(job)
         return JobResponse.model_validate(job)
+
+    except IntegrityError:
+        db.rollback()
+
+        if idempotency_key is not None:
+            existing = db.scalar(
+                select(Job).where(Job.idempotency_key == idempotency_key)
+            )
+
+            if existing is not None:
+                if existing.request_hash != request_hash:
+                    raise ValueError(
+                        "Idempotency key was already used with a different request."
+                    )
+                return JobResponse.model_validate(existing)
+
+        raise
+
     except Exception:
         db.rollback()
         raise
@@ -274,5 +323,47 @@ def get_job_attempts(db: Session, job_id: UUID) -> list[JobAttempt]:
             select(JobAttempt)
             .where(JobAttempt.job_id == job_id)
             .order_by(JobAttempt.attempt_number)
+        ).all()
+    )
+
+
+
+def list_jobs(
+    db: Session,
+    skip: int = 0,
+    limit: int = 20,
+    job_status: str | None = None,
+    job_type: str | None = None,
+) -> tuple[list[JobResponse], int]:
+    query = select(Job)
+
+    if job_status is not None:
+        query = query.where(Job.status == job_status)
+
+    if job_type is not None:
+        query = query.where(Job.job_type == job_type)
+
+    total = db.scalar(
+        select(func.count()).select_from(query.subquery())
+    ) or 0
+
+    jobs = db.scalars(
+        query
+        .order_by(Job.created_at.desc(), Job.id.desc())
+        .offset(skip)
+        .limit(limit)
+    ).all()
+
+    return (
+        [JobResponse.model_validate(job) for job in jobs],
+        total,
+    )
+
+
+
+def list_workers(db: Session) -> list[Worker]:
+    return list(
+        db.scalars(
+            select(Worker).order_by(Worker.registered_at.desc(), Worker.id)
         ).all()
     )
