@@ -9,24 +9,24 @@ from sqlalchemy.orm import Session
 from app.models.job import Job
 
 JOB_EVENTS_STREAM = "job:events"
-READY_JOBS_STREAM = "job:ready"
+READY_QUEUE_PREFIX = "job:ready:priority:"
+READY_JOB_DATA = "job:ready:data"
+READY_SEQUENCE = "job:ready:sequence"
 SCHEDULER_GROUP = "job-schedulers"
 
 SCHEDULE_JOB_SCRIPT = """
-if redis.call('EXISTS', KEYS[2]) == 1 then
+if redis.call('EXISTS', KEYS[1]) == 1 then
     return 'DUPLICATE'
 end
 
-local message_id = redis.call(
-    'XADD', KEYS[1], '*',
-    'job_id', ARGV[1],
-    'job_type', ARGV[2],
-    'priority', ARGV[3],
-    'payload', ARGV[4]
-)
+local sequence = redis.call('INCR', KEYS[2])
 
-redis.call('SET', KEYS[2], '1')
-return message_id
+redis.call('ZADD', KEYS[3], sequence, ARGV[1])
+redis.call('HSET', KEYS[4], ARGV[1], ARGV[2])
+
+redis.call('SET', KEYS[1], '1')
+
+return sequence
 """
 
 
@@ -74,13 +74,21 @@ def schedule_job_event(
 
     redis_client.eval(
         SCHEDULE_JOB_SCRIPT,
-        2,
-        READY_JOBS_STREAM,
+        4,
         f"job:scheduled:{job.id}",
+        READY_SEQUENCE,
+        f"{READY_QUEUE_PREFIX}{job.priority}",
+        READY_JOB_DATA,
         str(job.id),
-        job.job_type,
-        str(job.priority),
-        json.dumps(job.payload, sort_keys=True),
+        json.dumps(
+            {
+                "job_id": str(job.id),
+                "job_type": job.job_type,
+                "priority": job.priority,
+                "payload": job.payload,
+            },
+            sort_keys=True,
+        ),
     )
 
     redis_client.xack(

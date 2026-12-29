@@ -3,7 +3,10 @@ from uuid import uuid4
 
 from app.models.job import Job
 from app.queue.scheduler import (
-    READY_JOBS_STREAM,
+    READY_JOB_DATA,
+    READY_QUEUE_PREFIX,
+    READY_SEQUENCE,
+    SCHEDULE_JOB_SCRIPT,
     schedule_job_event,
 )
 
@@ -14,15 +17,15 @@ class FakeRedis:
         self.scheduled: list[tuple] = []
 
     def eval(self, script, numkeys, *args):
-        self.scheduled.append(args)
-        return "1-0"
+        self.scheduled.append((script, numkeys, *args))
+        return 1
 
     def xack(self, stream, group, message_id):
         self.acknowledged.append(message_id)
         return 1
 
 
-def test_schedule_queued_job(session_factory) -> None:
+def test_schedule_queued_job_in_priority_queue(session_factory) -> None:
     job_id = uuid4()
 
     with session_factory() as db:
@@ -48,24 +51,31 @@ def test_schedule_queued_job(session_factory) -> None:
 
     with session_factory() as db:
         result = schedule_job_event(
-            db,
-            fake_redis,
-            "1000-0",
-            fields,
+            db, fake_redis, "1000-0", fields
         )
 
     assert result is True
     assert len(fake_redis.scheduled) == 1
     assert fake_redis.acknowledged == ["1000-0"]
 
-    args = fake_redis.scheduled[0]
+    script, numkeys, *args = fake_redis.scheduled[0]
 
-    assert args[0] == READY_JOBS_STREAM
-    assert args[1] == f"job:scheduled:{job_id}"
-    assert args[2] == str(job_id)
-    assert args[3] == "EMAIL"
-    assert args[4] == "7"
-    assert json.loads(args[5]) == {"to": "test@example.com"}
+    assert script == SCHEDULE_JOB_SCRIPT
+    assert numkeys == 4
+    assert args[0] == f"job:scheduled:{job_id}"
+    assert args[1] == READY_SEQUENCE
+    assert args[2] == f"{READY_QUEUE_PREFIX}7"
+    assert args[3] == READY_JOB_DATA
+    assert args[4] == str(job_id)
+
+    stored_data = json.loads(args[5])
+
+    assert stored_data == {
+        "job_id": str(job_id),
+        "job_type": "EMAIL",
+        "priority": 7,
+        "payload": {"to": "test@example.com"},
+    }
 
 
 def test_cancelled_job_is_not_scheduled(session_factory) -> None:
@@ -94,10 +104,7 @@ def test_cancelled_job_is_not_scheduled(session_factory) -> None:
 
     with session_factory() as db:
         result = schedule_job_event(
-            db,
-            fake_redis,
-            "1001-0",
-            fields,
+            db, fake_redis, "1001-0", fields
         )
 
     assert result is False
