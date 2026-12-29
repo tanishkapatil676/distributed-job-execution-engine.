@@ -15,3 +15,5 @@ DATABASE_URL: str = os.getenv("DATABASE_URL", "")
 
 if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL is not configured.")
+
+REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
